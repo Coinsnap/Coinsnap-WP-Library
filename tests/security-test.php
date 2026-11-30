@@ -261,5 +261,33 @@ ok(!preg_match('/Access-Control-Allow-Origin/', $all), 'no CORS wildcard header 
 ok(!preg_match("/sslverify'\s*=>\s*false|SSL_VERIFY(PEER|HOST)/", $all), 'TLS verification never disabled');
 ok(!preg_match('/\b(print_r|var_dump|var_export|error_log)\s*\(/', $all), 'no debug output or logging of data');
 
+// --- Webhook list of a Coinsnap store without webhooks ---
+// Coinsnap answers 400 {"message":"No webhooks found."} for a store without webhooks, not 200 [].
+$list = function (int $code, string $body) {
+    $GLOBALS['wp_remote_reply'] = ['response' => ['code' => $code], 'body' => $body];
+    return (new \Coinsnap\Client\Webhook('https://app.coinsnap.io', 'k'))->getWebhooks('s');
+};
+ok(count($list(200, '[{"id":"1","url":"https://shop.example/webhook","events":["New"]}]')) === 1, 'getWebhooks: 200 with a list');
+ok($list(200, '[]') === [], 'getWebhooks: 200 [] is an empty list');
+ok(!throws(function () use ($list) { $list(400, '{"message":"No webhooks found."}'); }, Throwable::class) && $list(400, '{"message":"No webhooks found."}') === [], 'getWebhooks: 400 "No webhooks found." is an empty list');
+foreach ([[400, '{"message":"Store ID is required."}'], [400, ''], [401, '{"message":"Unauthorized"}'], [403, '{"message":"Forbidden"}'], [404, ''], [429, '{"message":"Too many requests"}'], [500, '{"error":"x"}']] as [$code, $replyBody]) {
+    ok(throws(function () use ($list, $code, $replyBody) { $list($code, $replyBody); }, \Coinsnap\Exception\RequestException::class), "getWebhooks: $code $replyBody is still an error");
+}
+$GLOBALS['wp_remote_reply'] = new WP_Error('x', 'cURL error 28');
+ok(throws(function () { (new \Coinsnap\Client\Webhook('https://app.coinsnap.io', 'k'))->getWebhooks('s'); }, \Coinsnap\Exception\ConnectException::class), 'getWebhooks: a network error is still an error');
+
+// --- Exchange rates: not needed for Coinsnap, never an exception ---
+foreach (['down' => new WP_Error('x', 'cURL error 28'), '429' => ['response' => ['code' => 429], 'body' => '{}'], 'not JSON' => ['response' => ['code' => 200], 'body' => '<html>']] as $name => $reply) {
+    $GLOBALS['wp_remote_reply'] = $reply;
+    $GLOBALS['wp_remote_calls'] = [];
+    $client = new \Coinsnap\Client\Invoice('https://app.coinsnap.io', 'k');
+    $r = $client->checkPaymentData(10.0, 'EUR');
+    ok($r['result'] === true && $GLOBALS['wp_remote_calls'] === [], "rates $name: a Coinsnap amount is accepted without a rates request");
+    $res = null;
+    $thrown = throws(function () use ($client, &$res) { $res = $client->checkPaymentData(10.0, 'EUR', 'lightning'); }, Throwable::class);
+    ok(!$thrown && $res['result'] === false && $res['error'] === 'ratesLoadingError', "rates $name: BTCPay gets an error result, nothing is thrown");
+    ok(count($GLOBALS['wp_remote_calls']) === 1, "rates $name: BTCPay asks once, without retries");
+}
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail ? 1 : 0);

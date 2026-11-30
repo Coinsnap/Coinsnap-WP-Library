@@ -30,12 +30,15 @@ class Invoice extends AbstractClient{
         $url = 'https://api.coingecko.com/api/v3/exchange_rates';
         $headers = [];
         $method = 'GET';
-        $response = $this->getHttpClient()->request($method, $url, $headers);
-        
-        if ($response->getStatus() === 200) {
-            $body = json_decode($response->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        // One try; a rates service that is down or answers nonsense is an error result, never an exception.
+        try {
+            $response = $this->getHttpClient()->request($method, $url, $headers);
+            $body = ($response->getStatus() === 200) ? json_decode($response->getBody(), true, 512, JSON_THROW_ON_ERROR) : null;
         }
-        else {
+        catch (\Throwable $e) {
+            $body = null;
+        }
+        if (!is_array($body)) {
             return array('result' => false, 'error' => 'ratesLoadingError');
         }
         
